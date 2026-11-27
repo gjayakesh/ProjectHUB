@@ -1,195 +1,316 @@
 /* ProjectHub — motion layer
-   Particle constellation (brain-shaped cloud of outlined triangles), ambient
-   drifting particles, scroll reveals, headline word rises, scroll-lit statement
-   and a nav that hides on scroll down. Purely decorative: the form works without it. */
+   - Particle brain: thousands of outlined triangles on the surface of an anatomical
+     brain (cerebrum, temporal lobes, cerebellum, stem), with folds traced by noise,
+     rim-lit amber/violet edges and additive glow.
+   - Ambient field: small drifting triangles plus a few large ones, parallax on scroll.
+   - Smooth (inertial) wheel scrolling on mouse/trackpad devices.
+   - Scroll reveals, rising headline words, scroll-lit statement, auto-hiding nav.
+   Purely decorative: the form works without it. Honors prefers-reduced-motion. */
 
 (() => {
   "use strict";
 
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const finePointer = window.matchMedia("(pointer: fine)").matches;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
   const rand = (a, b) => a + Math.random() * (b - a);
+  const lerp = (a, b, t) => a + (b - a) * t;
 
-  /* ---------- Split headlines into rising words ---------- */
+  /* ======================================================================
+     Text: split headlines into rising words, statement into scroll-lit words
+     ====================================================================== */
   $$("[data-split]").forEach((el) => {
     const words = el.textContent.trim().split(/\s+/);
-    el.innerHTML = words
-      .map((w, i) => `<span class="w"><span style="--i:${i}">${w}</span></span>`)
-      .join(" ");
+    el.innerHTML = words.map((w, i) => `<span class="w"><span style="--i:${i}">${w}</span></span>`).join(" ");
   });
 
-  /* ---------- Scroll-lit statement words ---------- */
   const scrubs = $$("[data-scrub]").map((el) => {
     const words = el.textContent.trim().split(/\s+/);
     el.innerHTML = words.map((w) => `<span class="sw">${w}</span>`).join(" ");
-    return { el, words: $$(".sw", el) };
+    return { el, words: $$(".sw", el), last: -1 };
   });
 
-  /* ---------- Reveal on enter ---------- */
+  /* ======================================================================
+     Reveal on enter
+     ====================================================================== */
   const revealTargets = $$("[data-rv], [data-split]");
   if (reduce || !("IntersectionObserver" in window)) {
     revealTargets.forEach((el) => el.classList.add("is-in"));
   } else {
     const io = new IntersectionObserver(
-      (entries) => {
+      (entries) =>
         entries.forEach((e) => {
           if (e.isIntersecting) {
             e.target.classList.add("is-in");
             io.unobserve(e.target);
           }
-        });
-      },
-      { rootMargin: "0px 0px -8% 0px", threshold: 0.08 }
+        }),
+      { rootMargin: "0px 0px -6% 0px", threshold: 0.06 }
     );
     revealTargets.forEach((el) => io.observe(el));
-    // The hero is in view on load: make sure it plays even before the observer fires.
     requestAnimationFrame(() => $$(".hero [data-split], .hero [data-rv]").forEach((el) => el.classList.add("is-in")));
   }
 
-  /* ---------- Nav: tint after leaving the top, hide on scroll down ---------- */
+  /* ======================================================================
+     Smooth wheel scrolling (mouse / trackpad only; touch keeps native momentum)
+     ====================================================================== */
+  const smoothScroll = !reduce && finePointer;
+  const scroller = { target: window.scrollY, current: window.scrollY, active: false };
+  const maxScroll = () => document.documentElement.scrollHeight - window.innerHeight;
+
+  if (smoothScroll) {
+    window.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.ctrlKey || e.defaultPrevented) return;
+        const t = e.target;
+        if (t && t.closest && t.closest("textarea, select, [data-native-scroll]")) return;
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * window.innerHeight : e.deltaY;
+        if (!scroller.active) scroller.target = scroller.current = window.scrollY;
+        scroller.target = clamp(scroller.target + dy, 0, maxScroll());
+        scroller.active = true;
+      },
+      { passive: false }
+    );
+    // Any other kind of scrolling (keys, scrollbar drag, anchor links, touch) takes over at once
+    const release = () => (scroller.active = false);
+    window.addEventListener("keydown", release);
+    window.addEventListener("pointerdown", release);
+    window.addEventListener("touchstart", release, { passive: true });
+  }
+
+  function stepScroller() {
+    if (!scroller.active) {
+      scroller.current = scroller.target = window.scrollY;
+      return;
+    }
+    scroller.current = lerp(scroller.current, scroller.target, 0.085);
+    if (Math.abs(scroller.target - scroller.current) < 0.4) {
+      scroller.current = scroller.target;
+      scroller.active = false;
+    }
+    window.scrollTo({ top: scroller.current, behavior: "instant" });
+  }
+
+  /* ======================================================================
+     Nav: tint after leaving the top, hide while scrolling down
+     ====================================================================== */
   const topbar = $("#topbar");
   let lastY = window.scrollY;
   function updateNav(y) {
     topbar.classList.toggle("is-scrolled", y > 40);
-    const goingDown = y > lastY + 2;
-    const goingUp = y < lastY - 2;
     if (!topbar.contains(document.activeElement)) {
-      if (goingDown && y > 480) topbar.classList.add("is-hidden");
-      else if (goingUp || y <= 480) topbar.classList.remove("is-hidden");
+      if (y > lastY + 4 && y > 480) topbar.classList.add("is-hidden");
+      else if (y < lastY - 4 || y <= 480) topbar.classList.remove("is-hidden");
     }
     lastY = y;
   }
   topbar.addEventListener("focusin", () => topbar.classList.remove("is-hidden"));
 
-  /* ---------- Scroll-linked work, batched per frame ---------- */
+  /* ======================================================================
+     Scroll-linked DOM work (eased toward its target every frame)
+     ====================================================================== */
   const hero = $("#hero");
   const heroCopy = $(".hero__copy");
   const scrollCue = $(".scroll-cue");
+  let heroTarget = 0;
   let heroProgress = 0;
 
-  function onScrollFrame() {
+  function readScroll() {
     const y = window.scrollY;
-    const vh = window.innerHeight;
     updateNav(y);
-
-    // Hero progress: 0 at top, 1 once the hero has mostly scrolled away
     if (hero && hero.offsetParent !== null) {
       const r = hero.getBoundingClientRect();
-      heroProgress = clamp(-r.top / r.height);
-      if (!reduce && heroCopy) {
-        heroCopy.style.transform = `translate3d(0, ${(-heroProgress * 90).toFixed(1)}px, 0)`;
-        heroCopy.style.opacity = String(clamp(1 - heroProgress * 1.15).toFixed(3));
-        if (scrollCue) scrollCue.style.opacity = String(clamp(1 - heroProgress * 4).toFixed(3));
-      }
-    } else {
-      heroProgress = 1;
+      heroTarget = clamp(-r.top / r.height);
+    } else heroTarget = 1;
+  }
+
+  function applyScroll(ease) {
+    heroProgress = ease ? lerp(heroProgress, heroTarget, 0.12) : heroTarget;
+    if (Math.abs(heroProgress - heroTarget) < 0.0005) heroProgress = heroTarget;
+
+    if (!reduce && heroCopy) {
+      heroCopy.style.transform = `translate3d(0, ${(-heroProgress * 110).toFixed(2)}px, 0)`;
+      heroCopy.style.opacity = clamp(1 - heroProgress * 1.1).toFixed(3);
+      if (scrollCue) scrollCue.style.opacity = clamp(1 - heroProgress * 4).toFixed(3);
     }
 
-    // Statement words light up as the paragraph travels through the viewport
     if (!reduce) {
-      scrubs.forEach(({ el, words }) => {
-        const r = el.getBoundingClientRect();
-        const p = clamp((vh * 0.82 - r.top) / (r.height + vh * 0.32));
-        const lit = Math.round(p * words.length);
-        words.forEach((w, i) => w.classList.toggle("is-lit", i < lit));
+      const vh = window.innerHeight;
+      scrubs.forEach((s) => {
+        const r = s.el.getBoundingClientRect();
+        if (r.bottom < -vh || r.top > vh * 2) return;
+        const p = clamp((vh * 0.85 - r.top) / (r.height + vh * 0.35));
+        const pos = p * (s.words.length + 2);
+        if (Math.abs(pos - s.last) < 0.01) return;
+        s.last = pos;
+        s.words.forEach((w, i) => w.style.setProperty("--lit", clamp(pos - i).toFixed(3)));
       });
     }
   }
 
-  let ticking = false;
-  window.addEventListener(
-    "scroll",
-    () => {
-      if (!ticking) {
-        ticking = true;
-        requestAnimationFrame(() => {
-          ticking = false;
-          onScrollFrame();
-          if (reduce) drawFrame(0);
-        });
-      }
-    },
-    { passive: true }
-  );
-
-  /* ---------- Constellation canvas ---------- */
-  const canvas = $("#field");
-  const ctx = canvas && canvas.getContext("2d");
-  const anchor = $(".hero__visual");
-  const COLORS = ["#8052ff", "#a98bff", "#ffb829", "#2fd3b0", "#ff4fd8", "#4f8bff", "#ff7a45"];
-  const LEVELS = 4; // alpha buckets per colour, so we stroke ~28 paths per frame
-  let W = 0, H = 0, dpr = 1;
-  let brain = [];
-  let dust = [];
-  const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
-  const t0 = performance.now();
-
-  function makeTri(size) {
-    const a = rand(0, Math.PI * 2);
-    return [Math.cos(a), Math.sin(a), Math.cos(a + 2.094), Math.sin(a + 2.094), Math.cos(a + 4.189), Math.sin(a + 4.189)].map((v) => v * size);
+  /* ======================================================================
+     Gradient noise (for brain folds)
+     ====================================================================== */
+  const perm = new Uint8Array(512);
+  {
+    const p = Array.from({ length: 256 }, (_, i) => i);
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [p[i], p[j]] = [p[j], p[i]];
+    }
+    for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+  }
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const grad = (h, x, y, z) => {
+    const u = (h & 15) < 8 ? x : y;
+    const v = (h & 15) < 4 ? y : (h & 15) === 12 || (h & 15) === 14 ? x : z;
+    return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+  };
+  function noise(x, y, z) {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
+    x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+    const u = fade(x), v = fade(y), w = fade(z);
+    const A = perm[X] + Y, AA = perm[A] + Z, AB = perm[A + 1] + Z;
+    const B = perm[X + 1] + Y, BA = perm[B] + Z, BB = perm[B + 1] + Z;
+    return lerp(
+      lerp(lerp(grad(perm[AA], x, y, z), grad(perm[BA], x - 1, y, z), u),
+           lerp(grad(perm[AB], x, y - 1, z), grad(perm[BB], x - 1, y - 1, z), u), v),
+      lerp(lerp(grad(perm[AA + 1], x, y, z - 1), grad(perm[BA + 1], x - 1, y, z - 1), u),
+           lerp(grad(perm[AB + 1], x, y - 1, z - 1), grad(perm[BB + 1], x - 1, y - 1, z - 1), u), v),
+      w
+    );
   }
 
-  function colourFor(x, y) {
-    // Bands of colour sweep across the cloud, with jitter, so it reads as a spectrum
-    const band = ((Math.atan2(y, x) + Math.PI) / (Math.PI * 2)) * COLORS.length + rand(-1, 1.2);
-    return ((Math.floor(band) % COLORS.length) + COLORS.length) % COLORS.length;
+  /* ======================================================================
+     Brain geometry: union of ellipsoids, surface-sampled, folds via noise ridges.
+     Lateral view: +x = back of the head, +y = up, z = left/right.
+     ====================================================================== */
+  const PARTS = [
+    // The left side (z < 0) faces the viewer, so it gets most of the particles.
+    { c: [0.0, 0.14, 0.26], r: [1.02, 0.76, 0.5], w: 0.14, kind: "cortex" },   // far hemisphere
+    { c: [0.0, 0.14, -0.26], r: [1.02, 0.76, 0.5], w: 0.5, kind: "cortex" },   // near hemisphere
+    { c: [-0.02, -0.26, 0.36], r: [0.7, 0.32, 0.36], w: 0.04, kind: "cortex" }, // temporal lobes
+    { c: [-0.02, -0.26, -0.36], r: [0.7, 0.32, 0.36], w: 0.14, kind: "cortex" },
+    { c: [0.66, -0.42, 0.2], r: [0.36, 0.22, 0.26], w: 0.03, kind: "cerebellum" },
+    { c: [0.66, -0.42, -0.2], r: [0.36, 0.22, 0.26], w: 0.08, kind: "cerebellum" },
+    { c: [0.26, -0.78, 0], r: [0.085, 0.42, 0.085], w: 0.018, kind: "stem" },
+  ];
+  const insideOther = (x, y, z, self) =>
+    PARTS.some((p, i) => {
+      if (i === self) return false;
+      const dx = (x - p.c[0]) / p.r[0], dy = (y - p.c[1]) / p.r[1], dz = (z - p.c[2]) / p.r[2];
+      return dx * dx + dy * dy + dz * dz < 0.97;
+    });
+  const totalW = PARTS.reduce((s, p) => s + p.w, 0);
+  function pickPart() {
+    let r = Math.random() * totalW;
+    for (let i = 0; i < PARTS.length; i++) if ((r -= PARTS[i].w) <= 0) return i;
+    return 0;
   }
 
   function buildBrain(n) {
     const pts = [];
     let guard = 0;
-    const push = (x, y, z) => {
-      const len = Math.hypot(x, y, z) || 1;
-      const s = rand(1.6, 3.8);
+    while (pts.length < n && guard++ < n * 60) {
+      const pi = pickPart();
+      const P = PARTS[pi];
+      // random direction on the unit sphere
+      let ux = rand(-1, 1), uy = rand(-1, 1), uz = rand(-1, 1);
+      const ul = Math.hypot(ux, uy, uz);
+      if (ul > 1 || ul < 1e-3) continue;
+      ux /= ul; uy /= ul; uz /= ul;
+      let x = P.c[0] + ux * P.r[0];
+      let y = P.c[1] + uy * P.r[1];
+      let z = P.c[2] + uz * P.r[2];
+      if (insideOther(x, y, z, pi)) continue;
+      // hide the flat inner wall between hemispheres (keeps a visible fissure on top)
+      if (P.kind === "cortex" && Math.abs(z) < 0.12 && y > -0.1) continue;
+
+      let nx = ux / P.r[0], ny = uy / P.r[1], nz = uz / P.r[2];
+      const nl = Math.hypot(nx, ny, nz);
+      nx /= nl; ny /= nl; nz /= nl;
+
+      let keep;
+      if (P.kind === "cortex") {
+        // gyri: zero-crossings of domain-warped noise trace winding ridges
+        const wx = x + 0.3 * noise(x * 1.4 + 11, y * 1.4, z * 1.4);
+        const wy = y + 0.3 * noise(x * 1.4, y * 1.4 + 23, z * 1.4);
+        const wz = z + 0.3 * noise(x * 1.4, y * 1.4, z * 1.4 + 37);
+        const v = Math.abs(noise(wx * 3.4, wy * 3.4, wz * 3.4));
+        const ridge = 1 - clamp(v * 4.4);
+        keep = 0.06 + 0.94 * ridge * ridge * ridge;
+      } else if (P.kind === "cerebellum") {
+        keep = 0.15 + 0.85 * Math.pow(Math.abs(Math.sin((y - P.c[1]) * 46 + x * 6)), 6);
+      } else {
+        keep = 0.4;
+      }
+      if (Math.random() > keep) continue;
+
+      // a little thickness so the shell glows rather than looking like a wire mesh
+      const off = rand(-0.025, 0.02);
+      x += nx * off; y += ny * off; z += nz * off;
+
+      const len = Math.hypot(x, y + 0.2, z) || 1;
       pts.push({
-        x, y, z, s,
-        tri: makeTri(1),
-        c: colourFor(x, y),
+        x, y, z, nx, ny, nz,
+        s: rand(0.75, 1.25),
+        rot: rand(0, Math.PI * 2),
+        hue: Math.random(),
         tw: rand(0, Math.PI * 2),
-        sp: rand(0.5, 1.7),
-        dx: x / len + rand(-0.5, 0.5),
-        dy: y / len + rand(-0.5, 0.5) - 0.2,
-        dz: z / len + rand(-0.5, 0.5),
+        sp: rand(0.5, 1.6),
+        dx: x / len + rand(-0.4, 0.4),
+        dy: (y + 0.2) / len + rand(-0.4, 0.4),
+        dz: z / len + rand(-0.4, 0.4),
       });
-    };
-    // Cerebrum: a lumpy ellipsoid, denser near its surface, striped by folds
-    while (pts.length < n * 0.88 && guard++ < n * 80) {
-      const x = rand(-1, 1), y = rand(-1, 1), z = rand(-1, 1);
-      const yy = y > 0 ? y * 1.38 : y;
-      const ang = Math.atan2(yy, x);
-      const bump = 1 + 0.07 * Math.sin(ang * 6 + 0.6) + 0.045 * Math.sin(ang * 13 + 2.1);
-      const d = Math.sqrt(x * x + (yy / 0.74) ** 2 + (z / 0.66) ** 2) / bump;
-      if (d > 1) continue;
-      if (Math.random() > 0.12 + 0.88 * d * d * d) continue;
-      const fold = Math.abs(Math.sin(x * 9 + Math.sin(y * 5) * 1.7 + z * 2.5));
-      if (Math.random() > 0.3 + 0.7 * fold) continue;
-      push(x, y * 0.98, z);
-    }
-    // Cerebellum: a small striped lobe tucked under the back
-    guard = 0;
-    while (pts.length < n && guard++ < n * 80) {
-      const x = rand(-1, 1), y = rand(-1, 1), z = rand(-1, 1);
-      if (x * x + y * y + z * z > 1) continue;
-      if (Math.abs(Math.sin(y * 16)) < 0.45) continue;
-      push(0.5 + x * 0.3, 0.52 + y * 0.17, z * 0.42);
     }
     return pts;
   }
 
-  function buildDust() {
-    const count = Math.round(clamp((W * H) / 9000, 60, 220));
+  /* ======================================================================
+     Canvas
+     ====================================================================== */
+  const canvas = $("#field");
+  const ctx = canvas && canvas.getContext("2d");
+  const anchor = $(".hero__visual");
+  // 0 amber, 1 gold, 2 iris, 3 lilac, 4 teal, 5 magenta, 6 pale, 7 blue
+  const COLORS = ["#ffb829", "#ffd660", "#8052ff", "#b59cff", "#2fd3b0", "#ff4fd8", "#ece6ff", "#4f8bff"];
+  const LEVELS = 5;
+  let W = 0, H = 0, dpr = 1;
+  let brain = [];
+  let dust = [];
+  let shards = [];
+  const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+  const t0 = performance.now();
+
+  function colourFor(q, rim, facing, wy) {
+    const h = q.hue;
+    if (rim > 0.72) {
+      // warm amber/gold along the lower edge, violet across the crown
+      if (wy < 0.15) return h < 0.6 ? 0 : h < 0.9 ? 1 : h < 0.96 ? 2 : 4;
+      return h < 0.55 ? 2 : h < 0.75 ? 3 : h < 0.92 ? 0 : 5;
+    }
+    if (rim > 0.5) return h < 0.3 ? 2 : h < 0.48 ? 4 : h < 0.62 ? 5 : h < 0.8 ? 0 : h < 0.9 ? 7 : 3;
+    if (facing > 0) return h < 0.5 ? 6 : h < 0.7 ? 3 : h < 0.8 ? 4 : h < 0.9 ? 0 : 5;
+    return h < 0.5 ? 2 : h < 0.75 ? 7 : 3;
+  }
+
+  function buildField() {
+    const count = Math.round(clamp((W * H) / 11000, 50, 170));
     dust = Array.from({ length: count }, () => ({
-      x: rand(0, W),
-      y: rand(0, H),
-      f: rand(0.15, 0.6), // parallax depth
-      vx: rand(-0.06, 0.06),
-      s: rand(1.4, 3.2),
-      tri: makeTri(1),
-      c: Math.floor(rand(0, COLORS.length)),
-      a: rand(0.12, 0.42),
-      tw: rand(0, Math.PI * 2),
+      x: rand(0, W), y: rand(0, H), f: rand(0.15, 0.55), vx: rand(-0.05, 0.05),
+      s: rand(1.6, 3), rot: rand(0, 6.28), c: [0, 2, 3, 4, 5, 7][Math.floor(rand(0, 6))],
+      a: rand(0.15, 0.45), tw: rand(0, 6.28),
+    }));
+    const big = W < 760 ? 7 : 14;
+    shards = Array.from({ length: big }, () => ({
+      x: rand(0, W), y: rand(0, H * 1.6), f: rand(0.25, 0.7), vx: rand(-0.08, 0.08), vy: rand(-0.05, 0.05),
+      s: rand(7, W < 760 ? 13 : 19), rot: rand(0, 6.28), vr: rand(-0.004, 0.004),
+      c: [0, 0, 2, 3, 4][Math.floor(rand(0, 5))], a: rand(0.3, 0.6),
     }));
   }
 
@@ -200,9 +321,9 @@
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const want = W < 760 ? 900 : 1700;
-    if (brain.length !== want) brain = buildBrain(want);
-    buildDust();
+    const want = W < 760 ? 3200 : 7500;
+    if (Math.abs(brain.length - want) > want * 0.2) brain = buildBrain(want);
+    buildField();
   }
 
   const easeOutExpo = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
@@ -214,84 +335,116 @@
     ctx.clearRect(0, 0, W, H);
 
     const paths = Array.from({ length: COLORS.length * LEVELS }, () => new Path2D());
-    const addTri = (bucket, sx, sy, tri, size) => {
+    const tri = (bucket, sx, sy, size, rot) => {
       const p = paths[bucket];
-      p.moveTo(sx + tri[0] * size, sy + tri[1] * size);
-      p.lineTo(sx + tri[2] * size, sy + tri[3] * size);
-      p.lineTo(sx + tri[4] * size, sy + tri[5] * size);
+      const c = Math.cos(rot) * size, s = Math.sin(rot) * size;
+      // equilateral: vertices at rot, rot+120deg, rot+240deg
+      p.moveTo(sx + c, sy + s);
+      p.lineTo(sx - 0.5 * c - 0.866 * s, sy - 0.5 * s + 0.866 * c);
+      p.lineTo(sx - 0.5 * c + 0.866 * s, sy - 0.5 * s - 0.866 * c);
       p.closePath();
     };
-
-    /* Ambient field: slow drift, parallax against scroll */
-    for (const d of dust) {
-      if (!reduce) d.x += d.vx;
-      if (d.x < -10) d.x = W + 10;
-      if (d.x > W + 10) d.x = -10;
-      const span = H + 40;
-      const sy = ((((d.y - y * d.f) % span) + span) % span) - 20;
-      const alpha = d.a * (0.7 + 0.3 * Math.sin(t * 1.3 + d.tw));
-      const lvl = Math.min(LEVELS - 1, Math.floor(alpha * LEVELS));
-      addTri(d.c * LEVELS + lvl, d.x, sy, d.tri, d.s);
-    }
-
-    /* Brain constellation, anchored to the hero visual slot */
-    const visible = anchor && anchor.getClientRects().length > 0;
-    if (visible) {
-      const r = anchor.getBoundingClientRect();
-      const p = reduce ? 0 : heroProgress;
-      const build = reduce ? 0 : 1 - easeOutExpo(clamp((now - t0 - 200) / 2600));
-      if (r.bottom > -H * 0.6 && p < 1) {
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const R = Math.min(r.width, r.height) * 0.56;
-
-        mouse.x += (mouse.tx - mouse.x) * 0.04;
-        mouse.y += (mouse.ty - mouse.y) * 0.04;
-        const yaw = Math.sin(t * 0.16) * 0.38 + mouse.x * 0.35 + p * 1.6 - build * 1.2;
-        const pitch = Math.sin(t * 0.11) * 0.08 + mouse.y * 0.18;
-        const cyw = Math.cos(yaw), syw = Math.sin(yaw);
-        const cp = Math.cos(pitch), sp = Math.sin(pitch);
-        const breathe = 1 + Math.sin(t * 0.8) * 0.012;
-        const fade = 1 - p * 0.85;
-        const scatterBase = p * p * 2.6 + build * 2.8;
-
-        for (const q of brain) {
-          const k = scatterBase * q.sp;
-          let x = q.x * breathe + q.dx * k;
-          let yv = q.y * breathe + q.dy * k;
-          let z = q.z * breathe + q.dz * k;
-          const x1 = x * cyw - z * syw;
-          const z1 = x * syw + z * cyw;
-          const y1 = yv * cp - z1 * sp;
-          const z2 = yv * sp + z1 * cp;
-          const persp = 2.8 / (2.8 + z2);
-          const sx = cx + x1 * R * persp;
-          const sy = cy + y1 * R * persp;
-          if (sx < -10 || sx > W + 10 || sy < -10 || sy > H + 10) continue;
-          const depth = clamp((1 - z2) / 2);
-          const alpha = (0.3 + 0.7 * depth) * (0.72 + 0.28 * Math.sin(t * 2.1 + q.tw)) * fade * (1 - build * 0.7);
-          if (alpha < 0.03) continue;
-          const lvl = Math.min(LEVELS - 1, Math.floor(alpha * LEVELS));
-          addTri(q.c * LEVELS + lvl, sx, sy, q.tri, q.s * persp);
+    const level = (a) => Math.min(LEVELS - 1, Math.max(0, Math.floor(a * LEVELS)));
+    const stroke = (composite) => {
+      ctx.globalCompositeOperation = composite;
+      for (let c = 0; c < COLORS.length; c++) {
+        ctx.strokeStyle = COLORS[c];
+        for (let l = 0; l < LEVELS; l++) {
+          ctx.globalAlpha = (l + 1) / LEVELS;
+          ctx.stroke(paths[c * LEVELS + l]);
+          paths[c * LEVELS + l] = new Path2D();
         }
       }
-    }
-
-    ctx.lineWidth = 1;
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    };
     ctx.lineJoin = "miter";
-    for (let c = 0; c < COLORS.length; c++) {
-      ctx.strokeStyle = COLORS[c];
-      for (let l = 0; l < LEVELS; l++) {
-        ctx.globalAlpha = (l + 1) / LEVELS;
-        ctx.stroke(paths[c * LEVELS + l]);
+
+    /* Ambient particles, parallax against scroll */
+    const span = H + 60;
+    for (const d of dust) {
+      if (!reduce) d.x += d.vx;
+      if (d.x < -10) d.x = W + 10; else if (d.x > W + 10) d.x = -10;
+      const sy = ((((d.y - y * d.f) % span) + span) % span) - 30;
+      const a = d.a * (0.7 + 0.3 * Math.sin(t * 1.2 + d.tw));
+      tri(d.c * LEVELS + level(a), d.x, sy, d.s, d.rot);
+    }
+    const bigSpan = H * 1.6;
+    for (const b of shards) {
+      if (!reduce) { b.x += b.vx; b.y += b.vy; b.rot += b.vr; }
+      if (b.x < -30) b.x = W + 30; else if (b.x > W + 30) b.x = -30;
+      const sy = ((((b.y - y * b.f) % bigSpan) + bigSpan) % bigSpan) - H * 0.3;
+      if (sy < -30 || sy > H + 30) continue;
+      tri(b.c * LEVELS + level(b.a), b.x, sy, b.s, b.rot);
+    }
+    ctx.lineWidth = 1.2;
+    stroke("source-over");
+
+    /* Brain, anchored to the hero visual slot */
+    if (anchor && anchor.getClientRects().length) {
+      const r = anchor.getBoundingClientRect();
+      const p = reduce ? 0 : heroProgress;
+      const build = reduce ? 0 : 1 - easeOutExpo(clamp((now - t0 - 150) / 2800));
+      if (r.bottom > -H * 0.5 && p < 0.995) {
+        // fit the brain (about 2.3 wide x 2.1 tall incl. stem) into the slot
+        const R = Math.min(r.width / 2.5, r.height / 2.2);
+        const cx = r.left + r.width * 0.5;
+        const cy = r.top + r.height * 0.4;
+
+        mouse.x = lerp(mouse.x, mouse.tx, 0.035);
+        mouse.y = lerp(mouse.y, mouse.ty, 0.035);
+        const yaw = -0.32 + Math.sin(t * 0.13) * 0.22 + mouse.x * 0.28 + p * 0.9 - build * 0.9;
+        const pitch = 0.1 + Math.sin(t * 0.09) * 0.05 + mouse.y * 0.12;
+        const cyw = Math.cos(yaw), syw = Math.sin(yaw);
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const breathe = 1 + Math.sin(t * 0.7) * 0.01;
+        // hold the shape through the first part of the scroll, then dissolve
+        const fadeOut = 1 - Math.pow(p, 1.6) * 0.92;
+        const scatter = p * p * p * 2.4 + build * 2.2;
+        const sizeBase = clamp(R / 88, 2, 4);
+        const F = 3.2;
+
+        for (const q of brain) {
+          const k = scatter * q.sp;
+          const x = q.x * breathe + q.dx * k;
+          const yv = q.y * breathe + q.dy * k;
+          const z = q.z * breathe + q.dz * k;
+          // rotate position: yaw (around y) then pitch (around x)
+          const x1 = x * cyw + z * syw;
+          const z1 = -x * syw + z * cyw;
+          const y1 = yv * cp - z1 * sp;
+          const z2 = yv * sp + z1 * cp;
+          const persp = F / (F + z2);
+          const sx = cx + x1 * R * persp;
+          const sy = cy - y1 * R * persp;
+          if (sx < -12 || sx > W + 12 || sy < -12 || sy > H + 12) continue;
+          // rotate the normal the same way to get rim lighting
+          const nz1 = -q.nx * syw + q.nz * cyw;
+          const nz2 = q.ny * sp + nz1 * cp;
+          const facing = -nz2; // > 0 faces the viewer
+          const rim = 1 - Math.abs(facing);
+          let a = facing > 0 ? 0.55 + rim * 0.45 : 0.05 + rim * rim * 0.45;
+          if (q.y < -0.6) a *= 0.6; // the stem sits back in the dark
+          a *= (0.75 + 0.25 * Math.sin(t * 1.9 + q.tw)) * fadeOut * (1 - build * 0.75);
+          if (a < 0.04) continue;
+          const col = colourFor(q, rim, facing, q.y);
+          tri(col * LEVELS + level(a), sx, sy, sizeBase * q.s * persp, q.rot + t * 0.15);
+        }
+        ctx.lineWidth = 1;
+        stroke("lighter");
       }
     }
-    ctx.globalAlpha = 1;
   }
 
+  /* ======================================================================
+     Main loop
+     ====================================================================== */
   let running = false;
   function loop(now) {
     if (!running) return;
+    if (smoothScroll) stepScroller();
+    readScroll();
+    applyScroll(true);
     drawFrame(now);
     requestAnimationFrame(loop);
   }
@@ -300,13 +453,17 @@
     running = true;
     requestAnimationFrame(loop);
   }
+  function staticRender() {
+    readScroll();
+    applyScroll(false);
+    drawFrame(0);
+  }
 
   if (ctx) {
     resize();
     window.addEventListener("resize", () => {
       resize();
-      onScrollFrame();
-      if (reduce) drawFrame(0);
+      if (reduce) staticRender();
     });
     window.addEventListener(
       "pointermove",
@@ -320,20 +477,22 @@
       if (document.hidden) running = false;
       else start();
     });
-    // Re-anchor when the success view swaps the hero out (or back in)
-    new MutationObserver(() => {
-      onScrollFrame();
-      if (reduce) drawFrame(0);
-    }).observe($(".intro"), { attributes: true, attributeFilter: ["hidden"] });
   }
 
-  onScrollFrame();
-  // Browsers restore the scroll position after load without firing a scroll event
-  window.addEventListener("load", () => {
-    lastY = window.scrollY;
-    onScrollFrame();
-    if (reduce) drawFrame(0);
-  });
-  if (reduce) drawFrame(0);
-  else start();
+  if (reduce) {
+    window.addEventListener("scroll", () => requestAnimationFrame(staticRender), { passive: true });
+    new MutationObserver(staticRender).observe($(".intro"), { attributes: true, attributeFilter: ["hidden"] });
+    window.addEventListener("load", staticRender);
+    staticRender();
+  } else {
+    readScroll();
+    applyScroll(false);
+    window.addEventListener("load", () => {
+      lastY = window.scrollY;
+      scroller.target = scroller.current = window.scrollY;
+      readScroll();
+      applyScroll(false);
+    });
+    start();
+  }
 })();
