@@ -1,0 +1,7 @@
+# Too large for GitHub (over 100 MB)
+synth_receipts_full.zip
+*.zip
+
+# Local tool output
+.playwright-cli/
+.claude/settings.local.json
